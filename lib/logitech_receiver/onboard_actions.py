@@ -66,6 +66,7 @@ def _consumer(code):
 
 
 ACTIONS = (
+    Action("Basic", "Do nothing", DISABLED),
     Action("Mouse", "Left click", _mouse(0x0001)),
     Action("Mouse", "Right click", _mouse(0x0002)),
     Action("Mouse", "Middle click", _mouse(0x0004)),
@@ -85,7 +86,6 @@ ACTIONS = (
     Action("Profiles", "Cycle profiles", _function(0x0A)),
     Action("Other", "G-Shift", _function(0x0B)),
     Action("Other", "Battery status", _function(0x0C)),
-    Action("Other", "Disable", DISABLED),
     Action("Media", "Volume up", _consumer(0x00E9)),
     Action("Media", "Volume down", _consumer(0x00EA)),
     Action("Media", "Mute", _consumer(0x00E2)),
@@ -157,7 +157,7 @@ def describe(raw: bytes) -> str:
         return _BY_RAW[raw].label
     behavior, kind = raw[0] >> 4, raw[1]
     if behavior == 0x8 and kind == 0x00:
-        return "Disable"
+        return "Do nothing"
     if behavior == 0x8 and kind == 0x02:
         mods = [name for bit, name in MODIFIERS if raw[2] & bit]
         return "+".join(mods + [_key_name(raw[3])]) if raw[3] else "+".join(mods) or "No key"

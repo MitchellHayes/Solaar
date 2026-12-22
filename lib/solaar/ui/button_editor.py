@@ -132,6 +132,15 @@ class ButtonEditor(Gtk.Box):
         right.pack_start(self._title, False, False, 0)
         right.pack_start(self._subtitle, False, False, 0)
         right.pack_start(self._current, False, False, 0)
+        quick = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        nothing = Gtk.Button(label=_("Do nothing"))
+        nothing.set_tooltip_text(_("The button sends nothing when pressed"))
+        nothing.connect("clicked", lambda _w: self._assign(oa.DISABLED))
+        restore = Gtk.Button(label=_("Restore default"))
+        restore.connect("clicked", self._restore_default)
+        quick.pack_start(nothing, False, False, 0)
+        quick.pack_start(restore, False, False, 0)
+        right.pack_start(quick, False, False, 2)
 
         picker = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         for group in oa.GROUPS:
@@ -168,10 +177,6 @@ class ButtonEditor(Gtk.Box):
         set_key.connect("clicked", self._set_key)
         keys2.pack_start(set_key, False, False, 0)
         picker.pack_start(keys2, False, False, 0)
-
-        restore = Gtk.Button(label=_("Restore default"))
-        restore.connect("clicked", self._restore_default)
-        picker.pack_start(restore, False, False, 4)
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
