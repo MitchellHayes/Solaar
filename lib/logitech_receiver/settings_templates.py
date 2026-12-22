@@ -539,12 +539,14 @@ def report_dpi(device, dpi):
         return
     device.setting_callback(device, AdjustableDpi, [dpi])
     if _F.EXTENDED_ADJUSTABLE_DPI in (device.features or ()):
+        # this setting has no update_key_value, so report the whole X/Y/LOD value with the new DPI in it
         setting = next((s for s in device.settings or () if s.name == ExtendedAdjustableDpi.name), None)
-        keys = [ExtendedAdjustableDpi.keys["X"]]
-        if setting is not None and isinstance(setting._value, dict) and ExtendedAdjustableDpi.keys["Y"] in setting._value:
-            keys.append(ExtendedAdjustableDpi.keys["Y"])
-        for key in keys:
-            device.setting_callback(device, ExtendedAdjustableDpi, [key, dpi])
+        value = dict(setting._value) if setting is not None and isinstance(setting._value, dict) else {}
+        keys = ExtendedAdjustableDpi.keys
+        value[keys["X"]] = dpi
+        if keys["Y"] in value:
+            value[keys["Y"]] = dpi
+        device.setting_callback(device, ExtendedAdjustableDpi, [value])
 
 
 def profile_change(device, profile_sector):
