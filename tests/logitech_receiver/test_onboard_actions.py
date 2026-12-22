@@ -73,3 +73,57 @@ def test_layouts():
     assert [s.index for s in layout.slots] == list(range(13))
     assert oa.layout_for(object()) is None
     assert len(oa.generic_layout(5).slots) == 5
+
+
+def _profile(resolutions=(800, 1200, 1600, 2400, 3200), start=2, shift=0):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(resolutions=list(resolutions), resolution_default_index=start, resolution_shift_index=shift)
+
+
+def test_dpi_steps_round_trip():
+    profile = _profile()
+    steps = oa.DpiSteps.from_profile(profile)
+    assert steps == oa.DpiSteps([800, 1200, 1600, 2400, 3200], 2, 0)
+    steps.apply(profile)
+    assert profile.resolutions == [800, 1200, 1600, 2400, 3200]
+
+
+def test_dpi_steps_fewer_than_five():
+    profile = _profile()
+    steps = oa.DpiSteps([200, 400, 800, 1600], 2, 0)
+    steps.apply(profile)
+    assert profile.resolutions == [200, 400, 800, 1600, 0]
+    assert oa.DpiSteps.from_profile(profile) == steps
+
+
+def test_dpi_steps_remove_keeps_start_and_shift_on_the_same_values():
+    steps = oa.DpiSteps([800, 1200, 1600, 2400, 3200], 2, 4)
+    steps.remove(0)  # start stays on 1600, shift on 3200
+    assert steps.steps[steps.start] == 1600 and steps.steps[steps.shift] == 3200
+    steps.remove(3)  # removing the shift step moves shift to the new last step
+    assert steps.shift == 2
+    with pytest.raises(ValueError):
+        oa.DpiSteps([800], 0, 0).remove(0)
+    with pytest.raises(ValueError):
+        oa.DpiSteps([1, 2, 3, 4, 5], 0, 0).add(6)
+
+
+def test_snap_dpi():
+    allowed = [100, 150, 200, 250, 1000, 1100]
+    assert oa.snap_dpi(170, allowed) == 150
+    assert oa.snap_dpi(175, allowed) == 150
+    assert oa.snap_dpi(5000, allowed) == 1100
+    assert oa.snap_dpi(1234, []) == 1234
+
+
+def test_dpi_steps_written_into_profile_bytes():
+    data = bytearray(b"\xff" * 255)
+    data[0:13] = bytes.fromhex("010200200 3b0044006600980 0c".replace(" ", ""))
+    data[32:84] = G502X_PRIMARY
+    data[253:255] = hidpp20.common.crc16(bytes(data[:253])).to_bytes(2, "big")
+    profile = hidpp20.OnboardProfile.from_bytes(1, 1, 11, 11, bytes(data))
+    oa.DpiSteps([200, 400, 800, 1600], 1, 3).apply(profile)
+    out = profile.to_bytes(255)
+    assert out[1:13] == bytes.fromhex("0103 c800 9001 2003 4006 0000".replace(" ", ""))
+    assert out[13:253] == bytes(data[13:253])

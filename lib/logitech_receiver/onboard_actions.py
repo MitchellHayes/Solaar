@@ -249,3 +249,52 @@ def layout_for(device) -> Optional[Layout]:
 def generic_layout(count: int) -> Layout:
     slots = tuple(Slot(i, f"B{i + 1}", f"Button {i + 1}", 0.5, 0.5, UNASSIGNED) for i in range(count))
     return Layout("Generic", slots, "")
+
+
+# --- DPI steps ------------------------------------------------------------------------------------
+
+MAX_DPI_STEPS = 5  # a profile stores 5 DPI values; unused ones are 0
+
+
+@dataclasses.dataclass
+class DpiSteps:
+    steps: list  # the DPI values the DPI buttons move between, in order
+    start: int  # index of the step the profile starts on
+    shift: int  # index of the step used while a DPI shift (sniper) button is held
+
+    @classmethod
+    def from_profile(cls, profile) -> DpiSteps:
+        steps = [r for r in profile.resolutions[:MAX_DPI_STEPS] if 0 < r < 0xFFFF] or [800]
+        last = len(steps) - 1
+        return cls(steps, min(profile.resolution_default_index, last), min(profile.resolution_shift_index, last))
+
+    def apply(self, profile):
+        if not 1 <= len(self.steps) <= MAX_DPI_STEPS:
+            raise ValueError(f"a profile holds 1 to {MAX_DPI_STEPS} DPI steps")
+        profile.resolutions = list(self.steps) + [0] * (MAX_DPI_STEPS - len(self.steps))
+        profile.resolution_default_index = min(self.start, len(self.steps) - 1)
+        profile.resolution_shift_index = min(self.shift, len(self.steps) - 1)
+
+    def add(self, dpi):
+        if len(self.steps) >= MAX_DPI_STEPS:
+            raise ValueError(f"a profile holds at most {MAX_DPI_STEPS} DPI steps")
+        self.steps.append(dpi)
+
+    def remove(self, index):
+        if len(self.steps) <= 1:
+            raise ValueError("a profile needs at least one DPI step")
+        del self.steps[index]
+        for name in ("start", "shift"):
+            value = getattr(self, name)
+            if value > index or value == len(self.steps):
+                setattr(self, name, max(0, value - 1))
+
+    def copy(self) -> DpiSteps:
+        return DpiSteps(list(self.steps), self.start, self.shift)
+
+
+def snap_dpi(dpi, allowed) -> int:
+    """The allowed sensor value closest to dpi (allowed: sorted list from the sensor, or empty)."""
+    if not allowed:
+        return int(dpi)
+    return min(allowed, key=lambda a: (abs(a - dpi), a))

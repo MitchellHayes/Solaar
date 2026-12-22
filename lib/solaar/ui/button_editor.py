@@ -24,6 +24,7 @@ import gi
 from logitech_receiver import common
 from logitech_receiver import hidpp20
 from logitech_receiver import onboard_actions as oa
+from logitech_receiver import settings_templates
 from logitech_receiver.hidpp20_constants import SupportedFeature
 
 from solaar.i18n import _
@@ -39,9 +40,13 @@ from gi.repository import PangoCairo  # NOQA: E402
 
 logger = logging.getLogger(__name__)
 
-PRIMARY, GSHIFT = "primary", "gshift"
+PRIMARY, GSHIFT, DPI = "primary", "gshift", "dpi"
 _RADIUS = 13
 _SMALL_FONT = Pango.FontDescription.from_string("Sans 8")
+
+
+def _copy_tables(tables):
+    return {n: {k: (v.copy() if isinstance(v, oa.DpiSteps) else list(v)) for k, v in t.items()} for n, t in tables.items()}
 
 
 def supported(device):
@@ -91,9 +96,17 @@ class ButtonEditor(Gtk.Box):
         self._slot = 0
         self._host_mode = False
         self._busy = False
+        self._allowed_dpi = []
+        self._current_dpi_index = None
+        self._current_sector = None
 
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        top.pack_start(Gtk.Label(label=_("Profile")), False, False, 0)
+        self._pages = Gtk.Stack()
+        self._pages.set_transition_type(Gtk.StackTransitionType.NONE)
+        switcher = Gtk.StackSwitcher()
+        switcher.set_stack(self._pages)
+        top.pack_start(switcher, False, False, 0)
+        top.pack_start(Gtk.Label(label=_("Profile")), False, False, 4)
         self._profile_combo = Gtk.ComboBoxText()
         self._profile_combo.connect("changed", self._profile_changed)
         top.pack_start(self._profile_combo, False, False, 0)
@@ -105,6 +118,7 @@ class ButtonEditor(Gtk.Box):
             b.set_mode(False)
             b.connect("toggled", self._layer_changed)
             layers.pack_start(b, False, False, 0)
+        self._layers = layers
         top.pack_start(layers, False, False, 8)
         self._status = Gtk.Label(xalign=1)
         top.pack_end(self._status, True, True, 0)
@@ -184,7 +198,10 @@ class ButtonEditor(Gtk.Box):
         scroll.add(picker)
         right.pack_start(scroll, True, True, 0)
         body.pack_start(right, True, True, 0)
-        self.pack_start(body, True, True, 0)
+        self._pages.add_titled(body, "buttons", _("Buttons"))
+        self._pages.add_titled(self._build_dpi_page(), "dpi", _("DPI"))
+        self._pages.connect("notify::visible-child-name", self._page_changed)
+        self.pack_start(self._pages, True, True, 0)
 
         bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self._revert = Gtk.Button(label=_("Revert"))
@@ -216,6 +233,7 @@ class ButtonEditor(Gtk.Box):
             profiles = hidpp20.OnboardProfiles.from_device(device)
             host_mode = device.feature_request(SupportedFeature.ONBOARD_PROFILES, 0x20)[0] == 0x02
             current = common.bytes2int(device.feature_request(SupportedFeature.ONBOARD_PROFILES, 0x40)[:2])
+            self._read_dpi_info(device)
         except Exception as e:
             logger.warning("%s: cannot read onboard profiles: %s", device, e)
             profiles, host_mode, current = None, False, 0
@@ -226,6 +244,7 @@ class ButtonEditor(Gtk.Box):
             return
         self._profiles = profiles
         self._host_mode = host_mode
+        self._current_sector = current
         if profiles is None:
             self._status.set_text(_("This device's onboard profiles can't be edited"))
             self._refresh()
@@ -238,8 +257,9 @@ class ButtonEditor(Gtk.Box):
             for layer, buttons in ((PRIMARY, profile.buttons), (GSHIFT, profile.gbuttons)):
                 raws = [oa.from_button(b) for b in buttons] + [oa.UNASSIGNED] * count
                 tables[layer] = raws[: max(count, len(buttons))]
+            tables[DPI] = oa.DpiSteps.from_profile(profile)
             self._tables[number] = tables
-        self._saved = {n: {k: list(v) for k, v in t.items()} for n, t in self._tables.items()}
+        self._saved = _copy_tables(self._tables)
         self._profile_combo.remove_all()
         active = None
         for number, profile in profiles.profiles.items():
@@ -250,7 +270,7 @@ class ButtonEditor(Gtk.Box):
         self._profile = active or next(iter(profiles.profiles))
         self._profile_combo.set_active_id(str(self._profile))
         self._status.set_text("")
-        self._refresh()
+        self._rebuild_dpi()
 
     def _save_clicked(self, _widget):
         if not self._profiles or self._busy:
@@ -260,6 +280,7 @@ class ButtonEditor(Gtk.Box):
             profile.buttons = [oa.to_button(r) for r in tables[PRIMARY]]
             if self._profiles.gbuttons:
                 profile.gbuttons = [oa.to_button(r) for r in tables[GSHIFT]]
+            tables[DPI].apply(profile)
         self._busy = True
         self._status.set_text(_("Saving…"))
         self._refresh()
@@ -288,16 +309,149 @@ class ButtonEditor(Gtk.Box):
     def _written(self, written, error):
         self._busy = False
         if error is None:
-            self._saved = {n: {k: list(v) for k, v in t.items()} for n, t in self._tables.items()}
+            self._saved = _copy_tables(self._tables)
             self._status.set_text(_("Saved to the mouse") if written else _("No changes to save"))
         else:
             self._status.set_text(_("Couldn't save: %s") % error)
-        self._refresh()
+        self._page_changed()  # re-read which DPI speed is in use, since saving restarts the active profile
 
     def _revert_clicked(self, _widget):
-        self._tables = {n: {k: list(v) for k, v in t.items()} for n, t in self._saved.items()}
+        self._tables = _copy_tables(self._saved)
+        self._status.set_text("")
+        self._rebuild_dpi()
+
+    # --- DPI steps -------------------------------------------------------------------------------
+
+    def _build_dpi_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        intro = Gtk.Label(xalign=0, wrap=True)
+        intro.set_text(
+            _(
+                "The DPI buttons move through these speeds in order. The profile starts on the Start speed, "
+                "and holding a DPI shift (sniper) button switches to the Sniper speed."
+            )
+        )
+        intro.get_style_context().add_class("dim-label")
+        page.pack_start(intro, False, False, 0)
+        self._dpi_grid = Gtk.Grid(column_spacing=12, row_spacing=6)
+        page.pack_start(self._dpi_grid, False, False, 4)
+        self._dpi_add = Gtk.Button(label=_("Add speed"))
+        self._dpi_add.set_halign(Gtk.Align.START)
+        self._dpi_add.connect("clicked", self._dpi_add_clicked)
+        page.pack_start(self._dpi_add, False, False, 0)
+        return page
+
+    def _read_dpi_info(self, device):
+        """Runs off the UI thread: the sensor's allowed values and the step the mouse is on now."""
+        if not self._allowed_dpi and SupportedFeature.EXTENDED_ADJUSTABLE_DPI in device.features:
+            try:
+                self._allowed_dpi = settings_templates.produce_dpi_list(
+                    SupportedFeature.EXTENDED_ADJUSTABLE_DPI, 0x20, 3, device, 0
+                )
+            except Exception as e:
+                logger.warning("%s: cannot read DPI list: %s", device, e)
+        try:
+            self._current_dpi_index = device.feature_request(SupportedFeature.ONBOARD_PROFILES, 0xB0)[0]
+        except Exception:
+            self._current_dpi_index = None
+
+    def _page_changed(self, *_args):
+        if self._pages.get_visible_child_name() == "dpi" and self._device is not None and self._profiles is not None:
+            device = self._device
+
+            def read():
+                self._read_dpi_info(device)
+                GLib.idle_add(self._rebuild_dpi)
+
+            ui_async(read)
+        self._refresh()
+
+    def _dpi(self):
+        return self._tables.get(self._profile, {}).get(DPI)
+
+    def _rebuild_dpi(self):
+        for child in self._dpi_grid.get_children():
+            self._dpi_grid.remove(child)
+        dpi = self._dpi()
+        if dpi is not None:
+            low = self._allowed_dpi[0] if self._allowed_dpi else 100
+            high = self._allowed_dpi[-1] if self._allowed_dpi else 25600
+            for col, text in enumerate((_("Speed"), _("DPI"), _("Start"), _("Sniper"), "")):
+                head = Gtk.Label(label=text, xalign=0)
+                head.get_style_context().add_class("dim-label")
+                self._dpi_grid.attach(head, col, 0, 1, 1)
+            start_group = shift_group = None
+            for i, value in enumerate(dpi.steps):
+                row = i + 1
+                self._dpi_grid.attach(Gtk.Label(label=str(row), xalign=0), 0, row, 1, 1)
+                spin = Gtk.SpinButton.new_with_range(low, high, 50)
+                spin.set_value(value)
+                spin.set_numeric(True)
+                spin.connect("value-changed", self._dpi_value_changed, i)
+                self._dpi_grid.attach(spin, 1, row, 1, 1)
+                start = Gtk.RadioButton.new_from_widget(start_group)
+                start_group = start_group or start
+                start.set_active(dpi.start == i)
+                start.connect("toggled", self._dpi_choice, "start", i)
+                self._dpi_grid.attach(start, 2, row, 1, 1)
+                shift = Gtk.RadioButton.new_from_widget(shift_group)
+                shift_group = shift_group or shift
+                shift.set_active(dpi.shift == i)
+                shift.connect("toggled", self._dpi_choice, "shift", i)
+                self._dpi_grid.attach(shift, 3, row, 1, 1)
+                extra = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                remove = Gtk.Button.new_from_icon_name("list-remove-symbolic", Gtk.IconSize.BUTTON)
+                remove.set_tooltip_text(_("Remove this speed"))
+                remove.set_sensitive(len(dpi.steps) > 1)
+                remove.connect("clicked", self._dpi_remove_clicked, i)
+                extra.pack_start(remove, False, False, 0)
+                saved = self._saved.get(self._profile, {}).get(DPI)
+                if self._is_current_profile() and self._current_dpi_index == i and dpi == saved:
+                    now = Gtk.Label(label=_("in use now"))
+                    now.get_style_context().add_class("dim-label")
+                    extra.pack_start(now, False, False, 0)
+                self._dpi_grid.attach(extra, 4, row, 1, 1)
+        self._dpi_grid.show_all()
+        self._dpi_add.set_visible(dpi is not None and len(dpi.steps) < oa.MAX_DPI_STEPS)
+        self._refresh()
+        return False
+
+    def _is_current_profile(self):
+        profile = self._profiles.profiles.get(self._profile) if self._profiles else None
+        return profile is not None and profile.sector == self._current_sector
+
+    def _dpi_value_changed(self, spin, index):
+        dpi = self._dpi()
+        if dpi is None:
+            return
+        value = oa.snap_dpi(spin.get_value_as_int(), self._allowed_dpi)
+        if value != spin.get_value_as_int():
+            spin.set_value(value)  # calls back here with the snapped value
+            return
+        dpi.steps[index] = value
         self._status.set_text("")
         self._refresh()
+
+    def _dpi_choice(self, button, name, index):
+        dpi = self._dpi()
+        if dpi is not None and button.get_active():
+            setattr(dpi, name, index)
+            self._status.set_text("")
+            self._refresh()
+
+    def _dpi_add_clicked(self, _widget):
+        dpi = self._dpi()
+        if dpi is not None and len(dpi.steps) < oa.MAX_DPI_STEPS:
+            dpi.add(oa.snap_dpi(max(dpi.steps) * 2, self._allowed_dpi))
+            self._status.set_text("")
+            self._rebuild_dpi()
+
+    def _dpi_remove_clicked(self, _widget, index):
+        dpi = self._dpi()
+        if dpi is not None and len(dpi.steps) > 1:
+            dpi.remove(index)
+            self._status.set_text("")
+            self._rebuild_dpi()
 
     # --- editing --------------------------------------------------------------------------------
 
@@ -328,7 +482,7 @@ class ButtonEditor(Gtk.Box):
         number = combo.get_active_id()
         if number is not None:
             self._profile = int(number)
-            self._refresh()
+            self._rebuild_dpi()
 
     def _layer_changed(self, button):
         if button.get_active():
@@ -345,6 +499,7 @@ class ButtonEditor(Gtk.Box):
 
     def _refresh(self):
         loaded = self._profiles is not None
+        self._layers.set_visible(self._pages.get_visible_child_name() != "dpi")
         self._gshift_btn.set_sensitive(loaded and bool(self._profiles and self._profiles.gbuttons))
         self._save.set_sensitive(loaded and not self._busy and self._dirty())
         self._revert.set_sensitive(loaded and not self._busy and self._dirty())
