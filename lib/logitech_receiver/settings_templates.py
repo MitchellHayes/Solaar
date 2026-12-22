@@ -533,13 +533,27 @@ class ThumbInvert(settings.Setting):
 
 
 # change UI to show result of onboard profile change
+def report_dpi(device, dpi):
+    """Show a sensitivity the device changed by itself (e.g. a DPI button in an onboard profile) in the UI."""
+    if not device.setting_callback:
+        return
+    device.setting_callback(device, AdjustableDpi, [dpi])
+    if _F.EXTENDED_ADJUSTABLE_DPI in (device.features or ()):
+        setting = next((s for s in device.settings or () if s.name == ExtendedAdjustableDpi.name), None)
+        keys = [ExtendedAdjustableDpi.keys["X"]]
+        if setting is not None and isinstance(setting._value, dict) and ExtendedAdjustableDpi.keys["Y"] in setting._value:
+            keys.append(ExtendedAdjustableDpi.keys["Y"])
+        for key in keys:
+            device.setting_callback(device, ExtendedAdjustableDpi, [key, dpi])
+
+
 def profile_change(device, profile_sector):
     if device.setting_callback:
         device.setting_callback(device, OnboardProfiles, [profile_sector])
         for profile in device.profiles.profiles.values() if device.profiles else []:
             if profile.sector == profile_sector:
                 resolution_index = profile.resolution_default_index
-                device.setting_callback(device, AdjustableDpi, [profile.resolutions[resolution_index]])
+                report_dpi(device, profile.resolutions[resolution_index])
                 device.setting_callback(device, ReportRate, [profile.report_rate])
                 break
 

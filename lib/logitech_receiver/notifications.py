@@ -409,9 +409,7 @@ def _process_feature_notification(device: Device, notification: HIDPPNotificatio
                 if device.setting_callback:
                     for profile in device.profiles.profiles.values() if device.profiles else []:
                         if profile.sector == profile_sector:
-                            device.setting_callback(
-                                device, settings_templates.AdjustableDpi, [profile.resolutions[resolution_index]]
-                            )
+                            settings_templates.report_dpi(device, profile.resolutions[resolution_index])
                             break
 
     elif feature == SupportedFeature.BRIGHTNESS_CONTROL:
