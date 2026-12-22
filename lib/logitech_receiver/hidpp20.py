@@ -1492,6 +1492,8 @@ class Button:
                 btn_func = second_byte
             data = bytes_[3]
             result = cls(behavior=behavior, value=btn_func, data=data)
+            if bytes_[2] != 0xFF:  # G HUB writes 0x00 here on newer devices; keep it as read
+                result.pad = bytes_[2]
         else:
             result = cls(behavior=bytes_[0] >> 4, bytes=bytes_)
         return result
@@ -1513,7 +1515,8 @@ class Button:
                 bytes += b"\xff\xff"
         elif self.behavior == ButtonBehavior.FUNCTION:
             data = common.int2bytes(self.data, 1) if self.data else b"\x00"
-            bytes += common.int2bytes(self.value, 1) + b"\xff" + data
+            pad = getattr(self, "pad", 0xFF)
+            bytes += common.int2bytes(self.value, 1) + common.int2bytes(pad, 1) + data
         else:
             bytes = self.bytes if self.bytes else b"\xff\xff\xff\xff"
         return bytes
@@ -1545,8 +1548,23 @@ class OnboardProfile:
     def to_yaml(cls, dumper, data):
         return dumper.represent_mapping("!OnboardProfile", data.__dict__)
 
+    @staticmethod
+    def _slot_count(bytes, start, count):
+        """Number of button slots to read from a 16-slot table.
+
+        Some devices (e.g. G502 X PLUS) report fewer buttons than G HUB writes:
+        scroll up/down mappings sit in slots past the reported count.  Read up to
+        the last used slot so that writing a profile back does not erase them.
+        """
+        if count == 0:
+            return 0
+        used = [i for i in range(16) if bytes[start + i * 4 : start + i * 4 + 4] != b"\xff\xff\xff\xff"]
+        return max(count, used[-1] + 1) if used else count
+
     @classmethod
     def from_bytes(cls, sector, enabled, buttons, gbuttons, bytes):
+        buttons = cls._slot_count(bytes, 32, buttons)
+        gbuttons = cls._slot_count(bytes, 96, gbuttons)
         return cls(
             sector=sector,
             enabled=enabled,
@@ -1567,6 +1585,8 @@ class OnboardProfile:
             gbuttons=[Button.from_bytes(bytes[96 + i * 4 : 96 + i * 4 + 4]) for i in range(0, gbuttons)],
             name=bytes[160:208].decode("utf-16le").rstrip("\x00").rstrip("\uffff"),
             lighting=[LEDEffectSetting.from_bytes(bytes[208 + i * 11 : 219 + i * 11]) for i in range(0, 4)],
+            # bytes between the lighting and the CRC (format 0x0A uses byte 252); kept as read
+            trailer=bytes[252:-2],
         )
 
     @classmethod
@@ -1592,6 +1612,7 @@ class OnboardProfile:
             bytes += self.name[0:24].ljust(24, "\x00").encode("utf-16le")
         for i in range(0, 4):
             bytes += self.lighting[i].to_bytes()
+        bytes += getattr(self, "trailer", b"")[: max(0, length - 2 - len(bytes))]
         while len(bytes) < length - 2:
             bytes += b"\xff"
         bytes += common.int2bytes(common.crc16(bytes), 2)
@@ -1616,6 +1637,10 @@ yaml.SafeLoader.add_constructor("!OnboardProfile", OnboardProfile.from_yaml)
 yaml.add_representer(OnboardProfile, OnboardProfile.to_yaml)
 
 OnboardProfilesVersion = 3
+
+# Profile formats with the same layout that OnboardProfile reads and writes.
+# Format 0x0A (e.g. G502 X PLUS) keeps that layout with 255-byte sectors.
+SUPPORTED_PROFILE_FORMATS = (0x01, 0x02, 0x03, 0x04, 0x05, 0x0A)
 
 
 # Doesn't handle macros
@@ -1664,11 +1689,14 @@ class OnboardProfiles:
             device.ping()
         response = device.feature_request(SupportedFeature.ONBOARD_PROFILES, 0x00)
         memory, profile, _macro = struct.unpack("!BBB", response[0:3])
-        if memory != 0x01 or profile > 0x05:
+        if memory != 0x01 or profile not in SUPPORTED_PROFILE_FORMATS:
             return
         count, oob, buttons, sectors, size, shift = struct.unpack("!BBBBHB", response[3:10])
         gbuttons = buttons if (shift & 0x3 == 0x2) else 0
         headers = OnboardProfiles.get_profile_headers(device)
+        # Older devices put 0x00 after each directory entry; format 0x0A devices put 0xFF.
+        first = device.feature_request(SupportedFeature.ONBOARD_PROFILES, 0x50, 0, 0, 0, 0)
+        header_pad = 0x00 if first[0:4] in (b"\x00\x00\x00\x00", b"\xff\xff\xff\xff") else first[3]
         profiles = {}
         for i, (sector, enabled) in enumerate(headers, start=1):
             profiles[i] = OnboardProfile.from_dev(device, i, sector, size, enabled, buttons, gbuttons)
@@ -1681,15 +1709,17 @@ class OnboardProfiles:
             sectors=sectors,
             size=size,
             profiles=profiles,
+            header_pad=header_pad,
         )
 
     def to_bytes(self):
         bytes = b""
+        pad = getattr(self, "header_pad", 0x00)
         for i in range(1, len(self.profiles) + 1):
             profiles_sector = common.int2bytes(self.profiles[i].sector, 2)
             profiles_enabled = common.int2bytes(self.profiles[i].enabled, 1)
-            bytes += profiles_sector + profiles_enabled + b"\x00"
-        bytes += b"\xff\xff\x00\x00"  # marker after last profile
+            bytes += profiles_sector + profiles_enabled + common.int2bytes(pad, 1)
+        bytes += b"\xff\xff" + common.int2bytes(pad, 1) * 2  # marker after last profile
         while len(bytes) < self.size - 2:  # leave room for CRC
             bytes += b"\xff"
         bytes += common.int2bytes(common.crc16(bytes), 2)
