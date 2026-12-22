@@ -46,6 +46,7 @@ if platform.system() in ("Darwin", "Windows"):
 else:
     import evdev
 
+from . import kwin_focus
 from .common import NamedInt
 from .hidpp20 import SupportedFeature
 from .special_keys import CONTROL
@@ -104,10 +105,11 @@ if logger.isEnabledFor(logging.INFO):
     logger.info("GDK Keymap %sset up", "" if gkeymap else "not ")
 
 wayland = os.getenv("WAYLAND_DISPLAY")  # is this Wayland?
+kde = kwin_focus.is_kde()  # KDE Plasma: active window comes from a KWin script
 if wayland:
     logger.warning(
         "rules cannot access modifier keys in Wayland, "
-        "accessing process only works on GNOME with Solaar Gnome extension installed"
+        "accessing process only works on KDE Plasma, or on GNOME with Solaar Gnome extension installed"
     )
 
 try:
@@ -609,6 +611,19 @@ def gnome_dbus_focus_prog():
     return (wm_class,) if wm_class else None
 
 
+def focus_prog():
+    """Identifiers of the program with the active window, or None if they cannot be found."""
+    if kde:
+        return kwin_focus.focus_prog()
+    return x11_focus_prog() if not wayland else gnome_dbus_focus_prog()
+
+
+def focus_available():
+    if kde:
+        return kwin_focus.setup()
+    return x11_setup() if not wayland else gnome_dbus_interface_setup()
+
+
 def gnome_dbus_pointer_prog():
     if not gnome_dbus_interface_setup():
         return None
@@ -619,11 +634,11 @@ def gnome_dbus_pointer_prog():
 class Process(Condition):
     def __init__(self, process, warn=True):
         self.process = process
-        if (not wayland and not x11_setup()) or (wayland and not gnome_dbus_interface_setup()):
+        if not focus_available():
             if warn:
                 logger.warning(
-                    "rules can only access active process in X11 or in Wayland under GNOME with Solaar Gnome "
-                    "extension - %s",
+                    "rules can only access active process in X11, in KDE Plasma, or in Wayland under GNOME with "
+                    "Solaar Gnome extension - %s",
                     self,
                 )
         if not isinstance(process, str):
@@ -639,7 +654,7 @@ class Process(Condition):
             logger.debug("evaluate condition: %s", self)
         if not isinstance(self.process, str):
             return False
-        focus = x11_focus_prog() if not wayland else gnome_dbus_focus_prog()
+        focus = focus_prog()
         result = any(bool(s and s.startswith(self.process)) for s in focus) if focus else None
         return result
 
