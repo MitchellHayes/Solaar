@@ -155,7 +155,8 @@ def _create_device_panel():
     p._button_editor = button_editor.ButtonEditor()
     p._tabs = Gtk.Notebook()
     p._tabs.append_page(p._config, Gtk.Label(label=_("Settings")))
-    p._tabs.append_page(p._button_editor, Gtk.Label(label=_("Buttons and DPI")))
+    p._tabs.append_page(p._button_editor.buttons_page, Gtk.Label(label=_("Buttons")))
+    p._tabs.append_page(p._button_editor.dpi_page, Gtk.Label(label=_("DPI")))
     p._tabs.set_show_tabs(False)
     p.pack_end(p._tabs, True, True, 4)
 

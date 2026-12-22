@@ -82,10 +82,31 @@ def _g502x_outline(cr, w, h):
         cr.stroke()
 
 
-class ButtonEditor(Gtk.Box):
+class _Mirror:
+    """Calls a method on several widgets at once (the same control shown on both tabs); reads from the first."""
+
     def __init__(self):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.set_border_width(4)
+        self.widgets = []
+
+    def add(self, widget):
+        self.widgets.append(widget)
+        return widget
+
+    def __getattr__(self, name):
+        if name.startswith("get_"):
+            return getattr(self.widgets[0], name)
+
+        def call(*args):
+            for w in self.widgets:
+                getattr(w, name)(*args)
+
+        return call
+
+
+class ButtonEditor:
+    """Edits a device's onboard profiles. Shown as two tabs, buttons_page and dpi_page, sharing one set of edits."""
+
+    def __init__(self):
         self._device = None
         self._profiles = None
         self._tables = {}  # profile number -> {PRIMARY: [raw...], GSHIFT: [raw...]}
@@ -101,16 +122,11 @@ class ButtonEditor(Gtk.Box):
         self._current_sector = None
         self._dpi_now = []
 
-        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._pages = Gtk.Stack()
-        self._pages.set_transition_type(Gtk.StackTransitionType.NONE)
-        self._switcher = Gtk.StackSwitcher()
-        self._switcher.set_stack(self._pages)
-        top.pack_start(self._switcher, False, False, 0)
-        top.pack_start(Gtk.Label(label=_("Profile")), False, False, 4)
-        self._profile_combo = Gtk.ComboBoxText()
-        self._profile_combo.connect("changed", self._profile_changed)
-        top.pack_start(self._profile_combo, False, False, 0)
+        self._status = _Mirror()
+        self._profile_combo = _Mirror()
+        self._save = _Mirror()
+        self._revert = _Mirror()
+
         layers = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         layers.get_style_context().add_class("linked")
         self._primary_btn = Gtk.RadioButton.new_with_label(None, _("Primary"))
@@ -120,15 +136,11 @@ class ButtonEditor(Gtk.Box):
             b.set_focus_on_click(False)
             b.connect("toggled", self._layer_changed)
             layers.pack_start(b, False, False, 0)
-        self._layers = layers
-        top.pack_start(layers, False, False, 8)
-        self._status = Gtk.Label(xalign=1)
-        top.pack_end(self._status, True, True, 0)
-        self.pack_start(top, False, False, 0)
 
+        self.buttons_page = self._page(extra=layers)
         self._note = Gtk.Label(xalign=0, wrap=True)
         self._note.get_style_context().add_class("dim-label")
-        self.pack_start(self._note, False, False, 0)
+        self.buttons_page.pack_start(self._note, False, False, 0)
 
         body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         self._area = Gtk.DrawingArea()
@@ -200,23 +212,43 @@ class ButtonEditor(Gtk.Box):
         scroll.add(picker)
         right.pack_start(scroll, True, True, 0)
         body.pack_start(right, True, True, 0)
-        self._pages.add_titled(body, "buttons", _("Buttons"))
-        self._pages.add_titled(self._build_dpi_page(), "dpi", _("DPI"))
-        self._pages.connect("notify::visible-child-name", self._page_changed)
-        for button in self._switcher.get_children():  # don't leave a focus outline on the page that was left
-            button.set_focus_on_click(False)
-        self.pack_start(self._pages, True, True, 0)
+        self.buttons_page.pack_start(body, True, True, 0)
+        self._footer(self.buttons_page)
 
-        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self._revert = Gtk.Button(label=_("Revert"))
-        self._revert.connect("clicked", self._revert_clicked)
-        self._save = Gtk.Button(label=_("Save to mouse"))
-        self._save.get_style_context().add_class("suggested-action")
-        self._save.connect("clicked", self._save_clicked)
-        bottom.pack_end(self._save, False, False, 0)
-        bottom.pack_end(self._revert, False, False, 0)
-        self.pack_start(bottom, False, False, 0)
+        self.dpi_page = self._page()
+        self.dpi_page.pack_start(self._build_dpi_page(), True, True, 0)
+        self._footer(self.dpi_page)
+        self.dpi_page.connect("map", self._dpi_shown)
         self._refresh()
+
+    def _page(self, extra=None):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        page.set_border_width(4)
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        top.pack_start(Gtk.Label(label=_("Profile")), False, False, 0)
+        combo = self._profile_combo.add(Gtk.ComboBoxText())
+        combo.connect("changed", self._profile_changed)
+        top.pack_start(combo, False, False, 0)
+        if extra is not None:
+            top.pack_start(extra, False, False, 8)
+        top.pack_end(self._status.add(Gtk.Label(xalign=1)), True, True, 0)
+        page.pack_start(top, False, False, 0)
+        return page
+
+    def _footer(self, page):
+        bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        revert = self._revert.add(Gtk.Button(label=_("Revert")))
+        revert.connect("clicked", self._revert_clicked)
+        save = self._save.add(Gtk.Button(label=_("Save to mouse")))
+        save.get_style_context().add_class("suggested-action")
+        save.connect("clicked", self._save_clicked)
+        bottom.pack_end(save, False, False, 0)
+        bottom.pack_end(revert, False, False, 0)
+        page.pack_start(bottom, False, False, 0)
+
+    def set_visible(self, visible):
+        self.buttons_page.set_visible(visible)
+        self.dpi_page.set_visible(visible)
 
     # --- loading and saving -------------------------------------------------------------------
 
@@ -321,7 +353,7 @@ class ButtonEditor(Gtk.Box):
             self._status.set_text(_("Saved to the mouse") if written else _("No changes to save"))
         else:
             self._status.set_text(_("Couldn't save: %s") % error)
-        self._page_changed()  # re-read which DPI speed is in use, since saving restarts the active profile
+        self._dpi_shown()  # re-read which DPI speed is in use, since saving restarts the active profile
 
     def _revert_clicked(self, _widget):
         self._tables = _copy_tables(self._saved)
@@ -378,8 +410,8 @@ class ButtonEditor(Gtk.Box):
         ui_async(read)
         return False
 
-    def _page_changed(self, *_args):
-        if self._pages.get_visible_child_name() == "dpi" and self._device is not None and self._profiles is not None:
+    def _dpi_shown(self, *_args):
+        if self._device is not None and self._profiles is not None:
             device = self._device
 
             def read():
@@ -513,9 +545,11 @@ class ButtonEditor(Gtk.Box):
 
     def _profile_changed(self, combo):
         number = combo.get_active_id()
-        if number is not None:
-            self._profile = int(number)
-            self._rebuild_dpi()
+        if number is None or int(number) == self._profile:
+            return
+        self._profile = int(number)
+        self._profile_combo.set_active_id(number)  # the other tab's picker follows
+        self._rebuild_dpi()
 
     def _layer_changed(self, button):
         if button.get_active():
@@ -532,7 +566,6 @@ class ButtonEditor(Gtk.Box):
 
     def _refresh(self):
         loaded = self._profiles is not None
-        self._layers.set_visible(self._pages.get_visible_child_name() != "dpi")
         self._update_dpi_marker()  # hidden while this profile's speeds have unsaved changes
         self._gshift_btn.set_sensitive(loaded and bool(self._profiles and self._profiles.gbuttons))
         self._save.set_sensitive(loaded and not self._busy and self._dirty())
