@@ -155,7 +155,7 @@ def _create_device_panel():
     p._button_editor = button_editor.ButtonEditor()
     p._tabs = Gtk.Notebook()
     p._tabs.append_page(p._config, Gtk.Label(label=_("Settings")))
-    p._tabs.append_page(p._button_editor, Gtk.Label(label=_("Buttons")))
+    p._tabs.append_page(p._button_editor, Gtk.Label(label=_("Buttons and DPI")))
     p._tabs.set_show_tabs(False)
     p.pack_end(p._tabs, True, True, 4)
 
@@ -766,6 +766,12 @@ def _update_device_panel(device, panel, buttons, full=False):
             panel._button_editor.set_device(device)
         else:
             panel._tabs.set_current_page(0)
+
+
+def device_setting_changed(device, setting_class):
+    """Called (from any thread) when the device itself changed a setting, e.g. its DPI or active profile."""
+    if setting_class.name in ("dpi", "dpi_extended", "onboard_profiles") and _info is not None:
+        GLib.idle_add(_info._device._button_editor.device_changed, device)
 
 
 def _update_info_panel(device, full=False):

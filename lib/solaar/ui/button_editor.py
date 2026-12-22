@@ -99,13 +99,14 @@ class ButtonEditor(Gtk.Box):
         self._allowed_dpi = []
         self._current_dpi_index = None
         self._current_sector = None
+        self._dpi_now = []
 
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._pages = Gtk.Stack()
         self._pages.set_transition_type(Gtk.StackTransitionType.NONE)
-        switcher = Gtk.StackSwitcher()
-        switcher.set_stack(self._pages)
-        top.pack_start(switcher, False, False, 0)
+        self._switcher = Gtk.StackSwitcher()
+        self._switcher.set_stack(self._pages)
+        top.pack_start(self._switcher, False, False, 0)
         top.pack_start(Gtk.Label(label=_("Profile")), False, False, 4)
         self._profile_combo = Gtk.ComboBoxText()
         self._profile_combo.connect("changed", self._profile_changed)
@@ -116,6 +117,7 @@ class ButtonEditor(Gtk.Box):
         self._gshift_btn = Gtk.RadioButton.new_with_label_from_widget(self._primary_btn, _("G-Shift"))
         for b in (self._primary_btn, self._gshift_btn):
             b.set_mode(False)
+            b.set_focus_on_click(False)
             b.connect("toggled", self._layer_changed)
             layers.pack_start(b, False, False, 0)
         self._layers = layers
@@ -201,6 +203,8 @@ class ButtonEditor(Gtk.Box):
         self._pages.add_titled(body, "buttons", _("Buttons"))
         self._pages.add_titled(self._build_dpi_page(), "dpi", _("DPI"))
         self._pages.connect("notify::visible-child-name", self._page_changed)
+        for button in self._switcher.get_children():  # don't leave a focus outline on the page that was left
+            button.set_focus_on_click(False)
         self.pack_start(self._pages, True, True, 0)
 
         bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -356,8 +360,23 @@ class ButtonEditor(Gtk.Box):
                 logger.warning("%s: cannot read DPI list: %s", device, e)
         try:
             self._current_dpi_index = device.feature_request(SupportedFeature.ONBOARD_PROFILES, 0xB0)[0]
+            sector = common.bytes2int(device.feature_request(SupportedFeature.ONBOARD_PROFILES, 0x40)[:2])
+            if sector:  # 0 in host mode, where no profile is active
+                self._current_sector = sector
         except Exception:
             self._current_dpi_index = None
+
+    def device_changed(self, device):
+        """The mouse changed its DPI or profile by itself: move the "in use now" marker."""
+        if device is not self._device or self._profiles is None:
+            return False
+
+        def read():
+            self._read_dpi_info(device)
+            GLib.idle_add(self._update_dpi_marker)
+
+        ui_async(read)
+        return False
 
     def _page_changed(self, *_args):
         if self._pages.get_visible_child_name() == "dpi" and self._device is not None and self._profiles is not None:
@@ -376,6 +395,7 @@ class ButtonEditor(Gtk.Box):
     def _rebuild_dpi(self):
         for child in self._dpi_grid.get_children():
             self._dpi_grid.remove(child)
+        self._dpi_now = []
         dpi = self._dpi()
         if dpi is not None:
             low = self._allowed_dpi[0] if self._allowed_dpi else 100
@@ -409,15 +429,24 @@ class ButtonEditor(Gtk.Box):
                 remove.set_sensitive(len(dpi.steps) > 1)
                 remove.connect("clicked", self._dpi_remove_clicked, i)
                 extra.pack_start(remove, False, False, 0)
-                saved = self._saved.get(self._profile, {}).get(DPI)
-                if self._is_current_profile() and self._current_dpi_index == i and dpi == saved:
-                    now = Gtk.Label(label=_("in use now"))
-                    now.get_style_context().add_class("dim-label")
-                    extra.pack_start(now, False, False, 0)
+                now = Gtk.Label(label=_("in use now"))
+                now.get_style_context().add_class("dim-label")
+                now.set_no_show_all(True)
+                extra.pack_start(now, False, False, 0)
+                self._dpi_now.append(now)
                 self._dpi_grid.attach(extra, 4, row, 1, 1)
         self._dpi_grid.show_all()
         self._dpi_add.set_visible(dpi is not None and len(dpi.steps) < oa.MAX_DPI_STEPS)
         self._refresh()
+        return False
+
+    def _update_dpi_marker(self):
+        """Show "in use now" on the speed the mouse is using, if this profile is active and its speeds are saved."""
+        dpi = self._dpi()
+        saved = self._saved.get(self._profile, {}).get(DPI)
+        live = dpi is not None and dpi == saved and self._is_current_profile()
+        for i, label in enumerate(self._dpi_now):
+            label.set_visible(live and self._current_dpi_index == i)
         return False
 
     def _is_current_profile(self):
@@ -504,6 +533,7 @@ class ButtonEditor(Gtk.Box):
     def _refresh(self):
         loaded = self._profiles is not None
         self._layers.set_visible(self._pages.get_visible_child_name() != "dpi")
+        self._update_dpi_marker()  # hidden while this profile's speeds have unsaved changes
         self._gshift_btn.set_sensitive(loaded and bool(self._profiles and self._profiles.gbuttons))
         self._save.set_sensitive(loaded and not self._busy and self._dirty())
         self._revert.set_sensitive(loaded and not self._busy and self._dirty())

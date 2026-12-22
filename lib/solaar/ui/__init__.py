@@ -147,3 +147,4 @@ def status_changed(device, alert=Alert.NONE, reason=None, refresh=False):
 
 def setting_changed(device, setting_class, vals):
     record_setting(device, setting_class, vals)
+    window.device_setting_changed(device, setting_class)
