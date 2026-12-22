@@ -403,7 +403,9 @@ def _process_feature_notification(device: Device, notification: HIDPPNotificatio
                 profile_sector = struct.unpack("!H", notification.data[:2])[0]
                 if profile_sector:
                     settings_templates.profile_change(device, profile_sector)
-            elif notification.address == 0x10:
+            elif notification.address == 0x10 and SupportedFeature.EXTENDED_ADJUSTABLE_DPI not in device.features:
+                # devices with EXTENDED ADJUSTABLE DPI also send the DPI itself (handled below), which stays
+                # right even when the profile changed since Solaar read it, so only use the index otherwise
                 resolution_index = struct.unpack("!B", notification.data[:1])[0]
                 profile_sector = struct.unpack("!H", device.feature_request(SupportedFeature.ONBOARD_PROFILES, 0x40)[:2])[0]
                 if device.setting_callback:
@@ -411,6 +413,14 @@ def _process_feature_notification(device: Device, notification: HIDPPNotificatio
                         if profile.sector == profile_sector:
                             settings_templates.report_dpi(device, profile.resolutions[resolution_index])
                             break
+
+    elif feature == SupportedFeature.EXTENDED_ADJUSTABLE_DPI:
+        if notification.address == 0x00:  # sensor index, then DPI X and Y (big-endian)
+            dpi_x = struct.unpack("!H", notification.data[1:3])[0]
+            if dpi_x:
+                settings_templates.report_dpi(device, dpi_x)
+        elif logger.isEnabledFor(logging.INFO):
+            logger.info("%s: unknown EXTENDED ADJUSTABLE DPI %s", device, notification)
 
     elif feature == SupportedFeature.BRIGHTNESS_CONTROL:
         if notification.address > 0x10:

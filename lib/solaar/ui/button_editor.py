@@ -244,6 +244,8 @@ class ButtonEditor(Gtk.Box):
             return
         self._profiles = profiles
         self._host_mode = host_mode
+        if profiles is not None:
+            device._profiles = profiles  # keep Solaar's own copy (used for DPI and profile notices) current
         self._current_sector = current
         if profiles is None:
             self._status.set_text(_("This device's onboard profiles can't be edited"))
@@ -310,6 +312,8 @@ class ButtonEditor(Gtk.Box):
         self._busy = False
         if error is None:
             self._saved = _copy_tables(self._tables)
+            if self._device is not None:
+                self._device._profiles = self._profiles
             self._status.set_text(_("Saved to the mouse") if written else _("No changes to save"))
         else:
             self._status.set_text(_("Couldn't save: %s") % error)
