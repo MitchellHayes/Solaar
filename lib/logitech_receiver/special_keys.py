@@ -333,6 +333,8 @@ for i in range(1, 33):  # add in G keys - these are not really Logitech Controls
 for i in range(1, 9):  # add in M keys - these are not really Logitech Controls
     CONTROL[0x1100 + i] = f"M{str(i)}"
 CONTROL[0x1200] = "MR"  # add in MR key - this is not really a Logitech Control
+for i in range(1, 17):  # add in buttons reported by MOUSE BUTTON SPY - not really Logitech Controls
+    CONTROL[0x1300 + i] = f"Mouse Button {i}"
 
 CONTROL._fallback = lambda x: f"unknown:{x:04X}"
 

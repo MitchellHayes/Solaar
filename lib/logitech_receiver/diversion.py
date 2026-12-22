@@ -138,6 +138,7 @@ keys_down = []
 g_keys_down = 0
 m_keys_down = 0
 mr_key_down = False
+spy_buttons_down = 0
 thumb_wheel_displacement = 0
 
 _dbus_interface = None
@@ -1444,6 +1445,7 @@ def evaluate_rules(feature, notification: HIDPPNotification, device):
 def process_notification(device, notification: HIDPPNotification, feature) -> None:
     """Processes HID++ notifications."""
     global keys_down, g_keys_down, m_keys_down, mr_key_down, key_down, key_up, thumb_wheel_displacement
+    global spy_buttons_down
     key_down, key_up = None, None
     # need to keep track of keys that are down to find a new key down
     if notification.address == 0x00:
@@ -1482,6 +1484,15 @@ def process_notification(device, notification: HIDPPNotification, feature) -> No
             if mr_key_down and not new_mr_key_down:
                 key_up = CONTROL["MR"]
             mr_key_down = new_mr_key_down
+        # and also buttons reported by MOUSE BUTTON SPY (one bit per physical button, button 1 is bit 0)
+        elif feature == SupportedFeature.MOUSE_BUTTON_SPY:
+            new_spy_buttons_down = struct.unpack("!H", notification.data[:2])[0]
+            for i in range(16):
+                if new_spy_buttons_down & (0x01 << i) and not spy_buttons_down & (0x01 << i):
+                    key_down = CONTROL["Mouse Button " + str(i + 1)]
+                if spy_buttons_down & (0x01 << i) and not new_spy_buttons_down & (0x01 << i):
+                    key_up = CONTROL["Mouse Button " + str(i + 1)]
+            spy_buttons_down = new_spy_buttons_down
         # keep track of thumb wheel movement
         elif feature == SupportedFeature.THUMB_WHEEL:
             if notification.data[4] <= 0x01:  # when wheel starts, zero out last movement

@@ -685,6 +685,114 @@ class DivertGkeys(settings.Setting):
             return b"\x00"
 
 
+class DivertMouseButtons(settings.BitFieldSetting):
+    """Send mouse button presses to Solaar rules instead of their normal action (MOUSE BUTTON SPY).
+
+    The device only stops a button's normal action in host mode, so diverting any button
+    switches onboard profiles off.  In host mode, buttons that are not diverted keep the
+    mouse button they have in the active onboard profile; other actions such as DPI or
+    profile switching are not available unless a rule does them.
+    """
+
+    name = "divert-mouse-buttons"
+    label = _("Divert Mouse Buttons")
+    description = _(
+        "Make mouse buttons trigger Solaar rules (Mouse Button N) instead of their normal action.\n"
+        "Diverting any button turns onboard profiles off while it is diverted."
+    )
+    feature = _F.MOUSE_BUTTON_SPY
+    choices_universe = common.NamedInts(**{f"Mouse Button {i + 1}": 1 << i for i in range(16)})
+    _labels = {k: (None, _("Send %s to Solaar rules instead of its normal action.") % k) for k in choices_universe}
+
+    class rw_class:
+        def __init__(self, feature):
+            self.feature = feature
+            self.kind = settings.FeatureRW.kind
+
+        @staticmethod
+        def _count(device):
+            return min(16, device.feature_request(_F.MOUSE_BUTTON_SPY, 0x00)[0])
+
+        @staticmethod
+        def _host_mode(device):
+            if _F.ONBOARD_PROFILES not in device.features:
+                return True
+            return device.feature_request(_F.ONBOARD_PROFILES, 0x20)[0] == 0x02
+
+        @staticmethod
+        def _profile_buttons(device, count):
+            """HID button number each physical button sends in the active onboard profile (0 for none)."""
+            result = [1, 2, 3] + [0] * 13
+            if _F.ONBOARD_PROFILES not in device.features:
+                return result[:count]
+            try:
+                desc = device.feature_request(_F.ONBOARD_PROFILES, 0x00)
+                size = (desc[7] << 8) + desc[8]
+                sector = common.bytes2int(device.feature_request(_F.ONBOARD_PROFILES, 0x40)[:2])
+                if sector == 0:  # in host mode there is no active profile, so use the first enabled one
+                    sector = next((s for s, enabled in hidpp20.OnboardProfiles.get_profile_headers(device) if enabled), 0)
+                if sector == 0:
+                    raise ValueError("no enabled onboard profile")
+                data = hidpp20.OnboardProfiles.read_sector(device, sector, size)
+                buttons = []
+                for i in range(count):
+                    b = data[32 + i * 4 : 36 + i * 4]
+                    value = (b[2] << 8) + b[3]
+                    if b[0] == 0x80 and b[1] == 0x01 and value and not value & (value - 1):
+                        buttons.append(value.bit_length())
+                    else:
+                        buttons.append(0)
+                if count and buttons[0] == 0:  # never leave the mouse without a left button
+                    raise ValueError(f"profile in sector {sector} has no left button")
+                return buttons
+            except Exception as e:  # keep left, right, and middle working
+                logger.warning("%s: could not read onboard profile buttons: %s", device, e)
+            return result[:count]
+
+        def read(self, device):
+            if not self._host_mode(device):
+                return b"\x00\x00"
+            count = self._count(device)
+            table = device.feature_request(_F.MOUSE_BUTTON_SPY, 0x30)
+            mask = sum(1 << i for i in range(count) if table[i] == 0)
+            return common.int2bytes(mask, 2)
+
+        def write(self, device, data_bytes):
+            mask = common.bytes2int(data_bytes)
+            count = self._count(device)
+            if mask:
+                if not getattr(device, "_spy_buttons", None):
+                    device._spy_buttons = self._profile_buttons(device, count)
+                buttons = device._spy_buttons
+                table = bytes(0 if mask & (1 << i) else buttons[i] for i in range(count))
+                if _F.ONBOARD_PROFILES in device.features and not self._host_mode(device):
+                    device.feature_request(_F.ONBOARD_PROFILES, 0x10, b"\x02")
+                    if device.setting_callback:
+                        device.setting_callback(device, OnboardProfiles, [0])
+                device.feature_request(_F.MOUSE_BUTTON_SPY, 0x40, table)
+                device.feature_request(_F.MOUSE_BUTTON_SPY, 0x10)
+            elif self._host_mode(device) and (
+                getattr(device, "_spy_buttons", None)
+                or device.feature_request(_F.MOUSE_BUTTON_SPY, 0x30)[:count] != bytes(range(1, count + 1))
+            ):  # undo diversion, even one set up by an earlier Solaar run
+                device.feature_request(_F.MOUSE_BUTTON_SPY, 0x40, bytes(range(1, count + 1)))
+                device.feature_request(_F.MOUSE_BUTTON_SPY, 0x20)
+                device._spy_buttons = None
+                if _F.ONBOARD_PROFILES in device.features:
+                    device.feature_request(_F.ONBOARD_PROFILES, 0x10, b"\x01")
+                    if device.setting_callback:
+                        sector = common.bytes2int(device.feature_request(_F.ONBOARD_PROFILES, 0x40)[:2])
+                        device.setting_callback(device, OnboardProfiles, [sector])
+            return True
+
+    class validator_class(settings_validator.BitFieldValidator):
+        @classmethod
+        def build(cls, setting_class, device):
+            count = min(16, device.feature_request(_F.MOUSE_BUTTON_SPY, 0x00)[0])
+            options = [setting_class.choices_universe[1 << i] for i in range(count)]
+            return cls(options, byte_count=2) if options else None
+
+
 class ScrollRatchet(settings.Setting):
     name = "scroll-ratchet"
     label = _("Scroll Wheel Ratcheted")
@@ -4486,6 +4594,7 @@ SETTINGS: list[settings.Setting] = [
     CrownSmooth,  # working
     DivertCrown,  # working
     DivertGkeys,  # working
+    DivertMouseButtons,
     MKeyLEDs,  # working
     MRKeyLED,  # working
     Multiplatform,  # working

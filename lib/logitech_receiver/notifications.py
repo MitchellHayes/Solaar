@@ -477,6 +477,14 @@ def _process_feature_notification(device: Device, notification: HIDPPNotificatio
         elif logger.isEnabledFor(logging.DEBUG):
             logger.debug("%s: unknown HEADSET_MIC_MUTE %s", device, notification)
 
+    elif feature == SupportedFeature.MOUSE_BUTTON_SPY:
+        if notification.address == 0x00:
+            if logger.isEnabledFor(logging.DEBUG):
+                buttons = struct.unpack("!H", notification.data[:2])[0]
+                logger.debug("%s: spied mouse buttons down: 0x%04x", device, buttons)
+        elif logger.isEnabledFor(logging.INFO):
+            logger.info("%s: unknown MOUSE BUTTON SPY %s", device, notification)
+
     diversion.process_notification(device, notification, feature)
     return True
 
