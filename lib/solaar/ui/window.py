@@ -32,6 +32,7 @@ from solaar.i18n import _
 from solaar.i18n import ngettext
 
 from . import action
+from . import button_editor
 from . import config_panel
 from . import diversion_rules
 from . import icons
@@ -151,7 +152,12 @@ def _create_device_panel():
     p.pack_start(Gtk.Separator.new(Gtk.Orientation.HORIZONTAL), False, False, 0)  # spacer
 
     p._config = config_panel.create()
-    p.pack_end(p._config, True, True, 4)
+    p._button_editor = button_editor.ButtonEditor()
+    p._tabs = Gtk.Notebook()
+    p._tabs.append_page(p._config, Gtk.Label(label=_("Settings")))
+    p._tabs.append_page(p._button_editor, Gtk.Label(label=_("Buttons")))
+    p._tabs.set_show_tabs(False)
+    p.pack_end(p._tabs, True, True, 4)
 
     return p
 
@@ -753,6 +759,13 @@ def _update_device_panel(device, panel, buttons, full=False):
 
     if full:
         config_panel.update(device, is_online)
+        has_buttons = button_editor.supported(device)
+        panel._tabs.set_show_tabs(has_buttons)
+        panel._button_editor.set_visible(has_buttons)
+        if has_buttons:
+            panel._button_editor.set_device(device)
+        else:
+            panel._tabs.set_current_page(0)
 
 
 def _update_info_panel(device, full=False):
